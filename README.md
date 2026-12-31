@@ -132,11 +132,14 @@ A few rare mega veins hold several million liters. Small rocks can be picked up 
 
 This is permanent, and removes everything that was dug on the planet. Move players and constructs away first, and make a backup.
 
-1. In the backoffice, delete the 15 Earth markets, then the planet (Hard Delete). Check the name before each deletion.
-2. In Item Hierarchy, delete the `Earth` item.
-3. Delete `data/market_orders/<planet id>.csv`.
-4. Restart the whole server.
+1. In the backoffice, open Territories, search for `Market` and delete the 32 tiles that belong to Earth. Tiles of the other planets are in the same list: check the planet each time.
+2. In Constructs, delete the 15 Earth markets, then the planet (Hard Delete). Check the name and the parent id before each deletion.
+3. In Item Hierarchy, delete the `Earth` item.
+4. Delete `data/market_orders/<planet id>.csv`.
+5. Restart the whole server.
 
-## Credits
+## License and credits
+
+Released under the [MIT license](LICENSE).
 
 Dual Universe and MyDU are the property of Novaquark. This is a community project, not affiliated with Novaquark.
