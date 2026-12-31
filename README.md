@@ -19,29 +19,30 @@ One script installs everything. Players have nothing to download: the planet onl
 ## Requirements
 
 - A MyDU server that you administer, on Linux or Windows, with a backoffice administrator account. Made with MyDU 1.5.17.
-- Python 3.8 or newer. No package to install.
 - The stock Alioth markets still on the server: the script copies "Market Alioth 16" to build the Earth markets.
+
+Nothing to install: the script runs in the `sandbox` container that comes with MyDU, like MyDU's own administration scripts.
 
 ## Install
 
 1. **Back up your server**: `scripts/backup.sh` on Linux, `scripts\backup.bat` on Windows, from the MyDU folder.
 2. Download this repository on the machine that hosts MyDU.
 3. Ask your players to disconnect.
-4. With the server running, start the script with the path of your MyDU folder, the one that contains `docker-compose.yml`:
+4. With the server running, open a terminal in the folder of this repository and start the script with the path of your MyDU folder, the one that contains `docker-compose.yml`:
 
    ```sh
    # Linux
-   python3 install.py --server /path/to/mydu
+   sh install.sh /path/to/mydu
    ```
 
    ```bat
    :: Windows
-   python install.py --server "C:\path\to\mydu"
+   install.bat "C:\path\to\mydu"
    ```
 
 The script asks for your backoffice user name and password. They are only sent to your backoffice and are never saved.
 
-It then finds a free id and a free position, asks for your confirmation, and does the rest. The server must be restarted once: the script offers to do it. Allow about 10 minutes.
+It then finds a free id and a free position, asks for your confirmation, installs the planet and the markets, and restarts the server. After the restart, it asks for your password once more to finish. Allow about 10 minutes.
 
 If something stops halfway, fix the problem and run the same command again: it continues where it left off.
 
@@ -49,15 +50,13 @@ If something stops halfway, fix the problem and run the same command again: it c
 
 ### From another computer
 
-The script only needs to reach the backoffice:
+If you cannot open a terminal on the server, `install.py` can run on any computer that opens the backoffice. This needs Python 3.6 or newer:
 
 ```sh
 python3 install.py --url https://my-server:12000
 ```
 
 It then asks you to copy `market_orders.csv` to the server and to restart it yourself.
-
-If the backoffice is only reachable from the server itself, open a tunnel first and use the default address: `ssh -L 12000:localhost:12000 user@server`.
 
 ## Choose the position
 
@@ -71,24 +70,25 @@ By default the center of Earth is at `-36000000 30000000 -42000000`. If the plac
 You can also give it on the command line:
 
 ```sh
-python3 install.py --server /path/to/mydu --position "::pos{0,0,-50000000,10000000,20000000}"
+sh install.sh /path/to/mydu --position "::pos{0,0,-50000000,10000000,20000000}"
 ```
 
 This is the **center** of the planet, in space. The script refuses a position less than 1300 km from the center of another planet or moon. It does not check stations and ships: make sure the area is empty.
 
 ## Options
 
+Add them at the end of the command.
+
 | Option | Use |
 | --- | --- |
-| `--server FOLDER` | MyDU folder, to copy the market orders and restart the server |
-| `--url URL` | Backoffice address, `https://localhost:12000` by default |
 | `--position POS` | Center of the planet |
 | `--id ID` | Construct id of the planet, the first free one from 131 by default |
 | `--name NAME` | Name of the planet, `Earth` by default |
 | `--no-markets` | Planet only, without markets, territories and bot orders |
 | `--template ID` | Id of the market to copy, if "Market Alioth 16" is not construct 150026 on your server |
 | `--user NAME` | Backoffice user name |
-| `--insecure` | Accept a self-signed certificate on a public address |
+| `--url URL` | `install.py` only: backoffice address, `https://localhost:12000` by default |
+| `--insecure` | `install.py` only: accept a self-signed certificate on a public address |
 
 ## Visit
 
@@ -122,7 +122,8 @@ A few rare mega veins hold several million liters. Small rocks can be picked up 
 | Problem | Solution |
 | --- | --- |
 | Error 413 | The web server refuses the file. In `nginx/conf.d`, set `client_max_body_size 100M;` for the backoffice port, then restart nginx |
-| Docker answers "permission denied" | Run the script with `sudo` |
+| Docker does not answer, or "permission denied" | Check that Docker is running. On Linux, run the script with `sudo` |
+| "Address already in use" when the script starts | The `sandbox` container is already running. Run `docker compose stop sandbox` in the MyDU folder, then start again |
 | The planet does not show up in game | Restart the whole server, not a single service |
 | The markets are empty | Check that `data/market_orders/<planet id>.csv` exists, then use Seed on the Markets page of the backoffice |
 | A player ends up in space | They were connected during the import. Teleport them from the backoffice |

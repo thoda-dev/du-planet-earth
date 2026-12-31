@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Install the planet Earth, its 15 markets and their protected territories on a MyDU server.
 
-Requires Python 3.8+, nothing else. Works through the MyDU backoffice, so it can run on the server
-or on any computer that can open the backoffice.
+On the machine that hosts MyDU, do not run this file: use install.sh (Linux) or install.bat (Windows).
+They run it inside a MyDU container, so that nothing has to be installed.
 
-  python install.py --server "/path/to/mydu"                 on the machine that hosts MyDU (recommended)
-  python install.py --url https://my-server:12000            from another computer
+From another computer that can open the backoffice, with Python 3.6 or newer:
+
+  python install.py --url https://my-server:12000
 
 If it stops halfway, run the same command again: it continues where it left off.
 Back up your server first."""
-import argparse, copy, getpass, gzip, http.cookiejar, ipaddress, json, math, os, re, shutil, ssl, subprocess, sys, time
+import argparse, copy, getpass, gzip, http.cookiejar, ipaddress, json, math, os, re, shutil, ssl, sys, time
 import urllib.error, urllib.parse, urllib.request, uuid
 from html.parser import HTMLParser
 
@@ -19,8 +20,10 @@ MIN_DISTANCE = 1_300_000          # meters between the centers of two planets
 STEP = 1_000_000                  # meters between two positions tried when the default one is taken
 APHELIA = 2                       # player id of the special owner of the stock markets
 TERRITORY_UNIT = 1358842892       # item type used by the stock market territories
-CORE_SERVICES = "kafka postgres mongo rabbitmq redis zookeeper smtp".split()
-GAME_SERVICES = "front node voxel market orleans constructs backoffice queueing".split()
+DOCKER_URL = "https://nginx:12000"   # the backoffice, seen from the MyDU containers
+DOCKER_DATA = "/data"                # the data folder of the server, seen from the MyDU containers
+RESTART_NEEDED = 3                   # exit code read by install.sh and install.bat
+CERTIFICATE_ERROR = getattr(ssl, "SSLCertVerificationError", ssl.CertificateError)
 
 
 class InstallError(Exception):
@@ -245,7 +248,7 @@ def choose_place(bo, args, planet):
 
     def blocking(center):
         corner = [c - half for c in center]
-        return [i for i, other in corners.items() if math.dist(corner, other) < MIN_DISTANCE]
+        return [i for i, other in corners.items() if math.sqrt(sum((a - b) ** 2 for a, b in zip(corner, other))) < MIN_DISTANCE]
 
     def describe(center):
         return "too close to " + ", ".join(f"{names[i]} ({i})" for i in blocking(center)[:4])
@@ -374,56 +377,21 @@ def install_markets(bo, markets, planet_id, state, args):
         print(f"  {market['name']}: construct {state['markets'][market['name']]}")
 
 
-def install_orders(server, planet_id):
+def install_orders(docker, planet_id):
     """Bot orders: the server reads data/market_orders/<planet id>.csv for every market of the planet."""
     source = os.path.join(HERE, "market_orders.csv")
-    if server:
-        folder = os.path.join(server, "data", "market_orders")
-        target = os.path.join(folder, f"{planet_id}.csv")
+    if docker:
+        folder = os.path.join(DOCKER_DATA, "market_orders")
         if not os.path.isdir(folder):
-            fail(f"{folder} does not exist. Is --server the MyDU folder?")
-        if os.path.exists(target):
-            print(f"  {target} already exists: kept as it is.")
-            return
-        try:
-            shutil.copyfile(source, target)
-            print(f"  Written: {target}")
-            return
-        except PermissionError:
-            print("  This account cannot write there.")
+            fail("the folder data/market_orders of the server was not found.")
+        if os.path.exists(os.path.join(folder, f"{planet_id}.csv")):
+            print(f"  data/market_orders/{planet_id}.csv already exists: kept as it is.")
+        else:
+            shutil.copyfile(source, os.path.join(folder, f"{planet_id}.csv"))
+            print(f"  Written: data/market_orders/{planet_id}.csv")
+        return
     print(f"\n  Copy this file to your server, under this exact name:\n    from  {source}\n    to    <MyDU folder>/data/market_orders/{planet_id}.csv")
     ask("  Press Enter when it is done (without it, the markets stay empty). ")
-
-
-def compose(server):
-    for command in (["docker", "compose"], ["docker-compose"]):
-        try:
-            if subprocess.run(command + ["version"], cwd=server, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-                return command
-        except FileNotFoundError:
-            pass
-    return None
-
-
-def restart(server):
-    command = compose(server) if server else None
-    if command and confirm("  Restart the whole server now? Connected players will be disconnected."):
-        def run(*arguments):
-            if subprocess.run(command + list(arguments), cwd=server).returncode != 0:
-                fail(f"docker failed on: {' '.join(arguments)}. Restart the server yourself, then run the script again.")
-        run("down")
-        run("up", "-d", *CORE_SERVICES)
-        for _ in range(60):
-            if subprocess.run(command + ["exec", "-T", "postgres", "pg_isready", "-U", "postgres"], cwd=server,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-                break
-            time.sleep(2)
-        time.sleep(5)
-        run("up", "-d", *GAME_SERVICES)
-        time.sleep(5)
-        run("up", "-d")
-        return
-    ask("  Restart the whole server yourself (scripts/down then scripts/up), then press Enter. ")
 
 
 def wait_for_planet(bo, planet_id):
@@ -509,7 +477,7 @@ def confirm(question):
 
 def is_private(url):
     host = urllib.parse.urlsplit(url).hostname or ""
-    if host == "localhost":
+    if host == "localhost" or url == DOCKER_URL:
         return True
     try:
         return ipaddress.ip_address(host).is_private
@@ -517,15 +485,34 @@ def is_private(url):
         return False
 
 
-def connect(args):
+def wait_for_backoffice(bo):
+    """Right after a restart, the web server answers before the backoffice does."""
+    print("Waiting for the backoffice...", end="", flush=True)
+    for _ in range(120):
+        try:
+            status, _, body = bo.request("/signin", timeout=20)
+            if status == 200 and b'name="username"' in body:
+                print(" ready.")
+                return
+        except OSError:
+            pass
+        print(".", end="", flush=True)
+        time.sleep(5)
+    print()
+    fail("the backoffice does not answer after 10 minutes. Check that the server is running, then run the script again.")
+
+
+def connect(args, restarted):
     """MyDU comes with a self-signed certificate: accepted on a private address, otherwise only with --insecure."""
     if not args.url.startswith("https://") and not is_private(args.url):
         fail("the password would travel in clear text. Use an https:// address.")
-    bo = Backoffice(args.url, args.insecure)
+    bo = Backoffice(args.url, args.insecure or args.docker)
+    if restarted:
+        wait_for_backoffice(Backoffice(args.url, is_private(args.url) or args.insecure))
     try:
         bo.request("/signin", timeout=20)
     except urllib.error.URLError as error:
-        if not isinstance(error.reason, ssl.SSLCertVerificationError):
+        if not isinstance(error.reason, (CERTIFICATE_ERROR, ssl.SSLError)):
             fail(f"cannot reach the backoffice at {args.url}: {error.reason}")
         if not is_private(args.url):
             fail("the certificate of this address cannot be verified. If it is your own server with a self-signed certificate, add --insecure.")
@@ -533,7 +520,8 @@ def connect(args):
         bo = Backoffice(args.url, True)
     except OSError as error:
         fail(f"cannot reach the backoffice at {args.url}: {error}")
-    print(f"Backoffice: {args.url}")
+    if not args.docker:
+        print(f"Backoffice: {args.url}")
     for _ in range(3):
         bo.credentials = (args.user or ask("Backoffice user name: "), getpass.getpass("Password (not shown, not saved): "))
         if bo.login():
@@ -544,7 +532,7 @@ def connect(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--server", metavar="FOLDER", help="MyDU folder (the one with docker-compose.yml), to copy the market orders and restart the server")
+    parser.add_argument("--docker", action="store_true", help=argparse.SUPPRESS)      # set by install.sh and install.bat
     parser.add_argument("--url", default="https://localhost:12000", help="backoffice address (default: %(default)s)")
     parser.add_argument("--user", help="backoffice user name (asked if missing)")
     parser.add_argument("--name", default="Earth", help="name of the planet (default: %(default)s)")
@@ -565,10 +553,8 @@ def main():
             args.position = parse_position(args.position)
         except ValueError as error:
             fail(f"--position: {error}")
-    if args.server:
-        args.server = os.path.abspath(args.server)
-        if not os.path.exists(os.path.join(args.server, "docker-compose.yml")):
-            fail(f"no docker-compose.yml in {args.server}. --server must be the MyDU folder.")
+    if args.docker:
+        args.url = DOCKER_URL
 
     with gzip.open(os.path.join(HERE, "earth.json.gz"), "rt", encoding="utf-8") as file:
         planet = json.load(file)
@@ -585,7 +571,7 @@ def main():
             fail(f"this installation is already finished. Delete {os.path.basename(STATE)} to start a new one.")
         print(f"Continuing the installation of {state['name']} (id {state['id']}).")
 
-    bo = connect(args)
+    bo = connect(args, "restart" in state.get("done", []))
     if not state:
         planet_id, center = choose_place(bo, args, planet)
         print(f"\n{args.name} will get id {planet_id}, center " + " ".join(f"{v:.0f}" for v in center) + ".")
@@ -611,8 +597,14 @@ def main():
     step("map", "System map", lambda: add_to_map(bo, planet_id, args.name))
     if markets:
         step("markets", "Markets (about 2 minutes)", lambda: install_markets(bo, markets, planet_id, state, args))
-        step("orders", "Market orders", lambda: install_orders(args.server, planet_id))
-    step("restart", "Restart", lambda: restart(args.server))
+        step("orders", "Market orders", lambda: install_orders(args.docker, planet_id))
+    if args.docker and "restart" not in state["done"]:     # done by install.sh or install.bat, which then run this script again
+        state["done"].append("restart")
+        if not markets:
+            state["finished"] = True
+        save_state(state)
+        return RESTART_NEEDED
+    step("restart", "Restart", lambda: ask("  Restart the whole server (scripts/down then scripts/up), then press Enter. "))
     if markets:
         wait_for_planet(bo, planet_id)
         step("territories", "Territories", lambda: protect_territories(bo, markets, planet_id, args.name))
@@ -624,7 +616,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except InstallError as error:
         sys.exit(f"\nERROR: {error}")
     except KeyboardInterrupt:
