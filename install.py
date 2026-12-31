@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Install the planet Earth, its 15 markets and their protected territories on a MyDU server.
+"""Install the planet Earth, its Moon, their markets and the protected territories on a MyDU server.
+With --add-moon, only the Moon is added, around an Earth that is already installed.
 
-On the machine that hosts MyDU, do not run this file: use install.sh (Linux) or install.bat (Windows).
-They run it inside a MyDU container, so that nothing has to be installed.
+On the machine that hosts MyDU, do not run this file: use install.sh and add-moon.sh (Linux), or
+install.bat and add-moon.bat (Windows). They run it inside a MyDU container, so that nothing has to be installed.
 
 From another computer that can open the backoffice, with Python 3.6 or newer:
 
   python install.py --url https://my-server:12000
+  python install.py --url https://my-server:12000 --add-moon
 
 If it stops halfway, run the same command again: it continues where it left off.
 Back up your server first."""
@@ -18,7 +20,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIRST_ID, LAST_ID = 131, 399      # construct ids usable for a planet: the stock asteroids start at 400
 MIN_DISTANCE = 1_300_000          # meters between the centers of two planets
 STEP = 1_000_000                  # meters between two positions tried when the default one is taken
+EARTH_CENTER = [-36_000_000.0, 30_000_000.0, -42_000_000.0]
+EARTH_HALF = 131_072              # half the size of the cube that contains Earth
 APHELIA = 2                       # player id of the special owner of the stock markets
+MOON_OFFSETS = [(-1_800_000, 0, 0), (0, -1_800_000, 0), (0, 1_800_000, 0), (0, 0, 1_800_000), (0, 0, -1_800_000), (1_800_000, 0, 0)]
+                                  # Moon center from Earth center: closer than at 1:51 (7,600 km), where it is too small to be seen from Earth. In the first one, the near side faces Earth
 TERRITORY_UNIT = 1358842892       # item type used by the stock market territories
 DOCKER_URL = "https://nginx:12000"   # the backoffice, seen from the MyDU containers
 DOCKER_DATA = "/data"                # the data folder of the server, seen from the MyDU containers
@@ -219,9 +225,26 @@ class Backoffice:
 
 # --- Steps ------------------------------------------------------------------------------------------
 
-def choose_place(bo, args, planet):
-    """Free construct id and free position."""
-    print("Looking for a free id and a free position...")
+def load_body(filename):
+    with gzip.open(os.path.join(HERE, filename), "rt", encoding="utf-8") as file:
+        return json.load(file)
+
+
+def shifted(center, offset):
+    return [c + o for c, o in zip(center, offset)]
+
+
+def choose_place(bo, args):
+    """What to install, with free construct ids and free positions."""
+    earth_id, earth_name, moon_name = None, args.name, None
+    if args.add_moon:
+        earth_id, earth_name = existing_earth(bo, args)
+    elif args.moon is None:
+        args.moon = ask("Install the Moon too? [Y/n] ").lower() not in ("n", "no")
+    if args.moon or args.add_moon:
+        moon_name = args.moon_name or ("Moon" if earth_name == "Earth" else earth_name + " Moon")
+
+    print("Looking for free ids and free positions...")
     names = {}
     for construct_id in range(1, LAST_ID + 1):
         title = bo.construct_title(construct_id)
@@ -230,34 +253,47 @@ def choose_place(bo, args, planet):
         if construct_id % 25 == 0:
             print(f"\r  {construct_id}/{LAST_ID}", end="", flush=True)
     print()
-    same = [i for i, name in names.items() if name == args.name]
-    if same:
-        fail(f"{args.name} is already installed on this server, with construct id {same[0]}. Use --name to install a second copy.")
+    corners = {i: corner for i in names for corner in [bo.construct_corner(i)] if corner}
+    if not args.add_moon:
+        same = next((i for i in corners if names[i] == earth_name), None)
+        if same:
+            fail(f"{earth_name} is already installed on this server, with construct id {same}. Use --name to install a second copy, "
+                 "or add-moon to add the Moon to it.")
+    if moon_name in names.values():
+        fail(f'"{moon_name}" already exists on this server. Use --moon-name to choose another name.')
+
+    free_ids = [i for i in range(FIRST_ID, LAST_ID + 1) if i not in names]
     if args.id is not None:
         if args.id in names:
             fail(f'id {args.id} is already used by "{names[args.id]}". Remove --id to get a free one.')
-        planet_id = args.id
-    else:
-        planet_id = next((i for i in range(FIRST_ID, LAST_ID + 1) if i not in names), None)
-        if planet_id is None:
-            fail(f"no free construct id between {FIRST_ID} and {LAST_ID}.")
+        free_ids = [args.id] + [i for i in free_ids if i != args.id]
+    if len(free_ids) < 2:
+        fail(f"not enough free construct ids between {FIRST_ID} and {LAST_ID}.")
 
-    half = planet["size"] / 2
-    corners = {i: corner for i in names for corner in [bo.construct_corner(i)] if corner}
-    default = args.position or [planet["position"][axis] + half for axis in "xyz"]
-
-    def blocking(center):
-        corner = [c - half for c in center]
+    def close_to(center):
+        """Planets and moons too close to this center."""
+        corner = [c - EARTH_HALF for c in center]
         return [i for i, other in corners.items() if math.sqrt(sum((a - b) ** 2 for a, b in zip(corner, other))) < MIN_DISTANCE]
 
-    def describe(center):
-        return "too close to " + ", ".join(f"{names[i]} ({i})" for i in blocking(center)[:4])
+    if args.add_moon:
+        center = [c + EARTH_HALF for c in corners[earth_id]]
+        for offset in MOON_OFFSETS:
+            if not close_to(shifted(center, offset)):
+                return {"earth": None, "earth_id": earth_id, "earth_name": earth_name, "moon": {"id": free_ids[0], "center": shifted(center, offset), "name": moon_name}}
+        fail(f"no free position found for the Moon around {earth_name}.")
 
-    center = default
+    def blocking(center):
+        return close_to(center) or (close_to(shifted(center, MOON_OFFSETS[0])) if moon_name else [])
+
+    def describe(center):
+        what = "too close to " if close_to(center) else "leaves no room for the Moon, too close to "
+        return what + ", ".join(f"{names[i]} ({i})" for i in blocking(center)[:4])
+
+    center = default = args.position or EARTH_CENTER
     if blocking(default):
         if args.position:
-            fail(f"--position is {describe(default)}. Planet centers must be at least {MIN_DISTANCE // 1000} km apart.")
-        print(f"  Default position taken, {describe(default)}.")
+            fail(f"--position: {describe(default)}. Centers must be at least {MIN_DISTANCE // 1000} km apart.")
+        print(f"  Default position taken: {describe(default)}.")
         center = nearest_free_center(default, blocking)
     while not args.position:
         if center:
@@ -274,7 +310,26 @@ def choose_place(bo, args, planet):
             center = wanted
             break
         print(f"  Not possible: {describe(wanted)}.")
-    return planet_id, center
+    return {"earth": {"id": free_ids[0], "center": center}, "earth_id": free_ids[0], "earth_name": earth_name,
+            "moon": {"id": free_ids[1], "center": shifted(center, MOON_OFFSETS[0]), "name": moon_name} if moon_name else None}
+
+
+def existing_earth(bo, args):
+    """The planet that will receive the Moon: (id, name)."""
+    while True:
+        answer = str(args.earth) if args.earth is not None else ask("Construct id of the Earth already installed: ")
+        problem = "A number is expected."
+        if answer.isdigit():
+            name = bo.construct_title(int(answer))
+            problem = f"Construct {answer} does not exist."
+            if name is not None:
+                problem = f'Construct {answer} ("{name}") is not a planet in space.'
+                if bo.construct_corner(int(answer)) and int(answer) <= LAST_ID:
+                    print(f"  {name} (id {answer})")
+                    return int(answer), name
+        if args.earth is not None:
+            fail("--earth: " + problem)
+        print("  " + problem)
 
 
 def nearest_free_center(default, blocking):
@@ -304,31 +359,47 @@ def parse_position(text):
     return values
 
 
-def install_planet(bo, planet, planet_id, center, name):
-    planet = copy.deepcopy(planet)
-    half = planet["size"] / 2
-    planet["header"].update(constructIdHint=planet_id, prettyName=name, uniqueIdentifier="generated/" + name)
-    planet["planetProperties"]["description"]["displayName"] = name
-    planet["position"] = {axis: value - half for axis, value in zip("xyz", center)}
-    if bo.construct_title(planet_id) is not None:       # "replace" is needed to choose the id: never use it on someone else's construct
-        fail(f"id {planet_id} has been taken in the meantime. Delete {os.path.basename(STATE)} and run the script again.")
-    found = bo.import_construct(planet, "earth.json", forceId=str(planet_id), isUser="true", replace="true")
-    if found != planet_id:
-        fail(f"the server gave id {found} to the planet instead of {planet_id}. Delete construct {found} in the backoffice.")
+def install_body(bo, filename, place, name, satellites=0):
+    """Imports a planet or a moon."""
+    body = load_body(filename)
+    half = body["size"] / 2
+    body["header"].update(constructIdHint=place["id"], prettyName=name, uniqueIdentifier="generated/" + name)
+    body["planetProperties"]["description"].update(displayName=name, numSatellites=satellites)
+    body["position"] = {axis: value - half for axis, value in zip("xyz", place["center"])}
+    if bo.construct_title(place["id"]) is not None:     # "replace" is needed to choose the id: never use it on someone else's construct
+        fail(f"id {place['id']} has been taken in the meantime. Delete {os.path.basename(STATE)} and run the script again.")
+    found = bo.import_construct(body, "planet.json", forceId=str(place["id"]), isUser="true", replace="true")
+    if found != place["id"]:
+        fail(f"the server gave id {found} to {name} instead of {place['id']}. Delete construct {found} in the backoffice.")
 
 
-def add_to_map(bo, planet_id, name):
-    """Entry of the system map: a child of SolarSystemPlanet in the item hierarchy."""
+def add_to_map(bo, earth_id, name, moon_id):
+    """Entry of the system map: a child of SolarSystemPlanet in the item hierarchy, which lists its moons."""
     item = re.sub(r"\W", "", name)
 
     def items():
         _, page = bo.page("/itemhierarchy/")
         return page, {n: (i, p) for i, n, p in re.findall(r'"Id":"(\d+)","Name":"(\w+)","ParentId":"(\d+)"', page.html)}
+
+    def read():
+        _, page = bo.page(address)
+        form = page.form(field="yaml")
+        if form is None:
+            fail(f"the map entry {item} cannot be edited.")
+        return form
     page, known = items()
     if "SolarSystemPlanet" not in known:
         fail("SolarSystemPlanet was not found in the item hierarchy.")
     parent = known["SolarSystemPlanet"][0]
-    if item not in known:
+    children = [n for n, (_, p) in known.items() if p == parent]
+    for child in sorted(children, key=lambda n: n != item):      # the entry of this planet can have another name
+        _, child_page = bo.page(f"/itemhierarchy/definition/{known[child][0]}/false")
+        form = child_page.form(field="yaml")
+        if form and re.search(rf"constructId:\s*{earth_id}\b", form["fields"]["yaml"]):
+            item = child
+            break
+    created = item not in known
+    if created:
         form = page.form(field="definitionName")
         if form is None:
             fail("the item hierarchy form was not found.")
@@ -337,15 +408,30 @@ def add_to_map(bo, planet_id, name):
     if item not in known or known[item][1] != parent:
         fail(f"the map entry {item} could not be created.")
     address = f"/itemhierarchy/definition/{known[item][0]}/false"
-    _, page = bo.page(address)
-    form = page.form(field="yaml")
-    if form is None:
-        fail(f"the map entry {item} cannot be edited.")
-    yaml = f"{item}:\n  parent: SolarSystemPlanet\n  constructId: {planet_id}\n  moonsConstructId: []\n  maxStaticAltitude: 4500\n"
+    form = read()
+    moons = re.search(r"moonsConstructId:\s*\[([^\]]*)\]", form["fields"]["yaml"])
+    if not created and re.search(rf"constructId:\s*{earth_id}\b", form["fields"]["yaml"]) and moons:   # an existing entry: only its moons change
+        ids = [i for i in re.findall(r"\d+", moons[1])]
+        ids += [str(moon_id)] if moon_id and str(moon_id) not in ids else []
+        yaml = form["fields"]["yaml"].replace(moons[0], f"moonsConstructId: [{', '.join(ids)}]").replace("\r\n", "\n")
+    else:
+        yaml = f"{item}:\n  parent: SolarSystemPlanet\n  constructId: {earth_id}\n  moonsConstructId: [{moon_id or ''}]\n  maxStaticAltitude: 4500\n"
     bo.post(address + "/?handler=Save", dict(form["fields"], yaml=yaml))
-    _, page = bo.page(address)
-    if f"constructId: {planet_id}" not in page.form(field="yaml")["fields"]["yaml"]:
+    saved = read()["fields"]["yaml"]
+    if f"constructId: {earth_id}" not in saved or (moon_id and str(moon_id) not in saved):
         fail(f"the map entry {item} was not saved.")
+
+
+def count_moon(bo, earth_id):
+    """The information panel of the map shows the number of satellites of the planet."""
+    address = f"/constructs/properties/{earth_id}/"
+    _, page = bo.page(address)
+    form = page.form(field="jsonProperties")
+    if form is None:
+        fail("the properties of Earth cannot be edited.")
+    text, changed = re.subn(r'("numSatellites":\s*)0\b', r"\g<1>1", form["fields"]["jsonProperties"], count=1)
+    if changed:
+        bo.post(address, dict(form["fields"], jsonProperties=text))
 
 
 def market_from_template(template, market, planet_id, index):
@@ -394,15 +480,15 @@ def install_orders(docker, planet_id):
     ask("  Press Enter when it is done (without it, the markets stay empty). ")
 
 
-def wait_for_planet(bo, planet_id):
-    """After a restart: sign in again, and wait until the server knows the planet."""
+def wait_for_planets(bo, planet_ids):
+    """After a restart: sign in again, and wait until the server knows the new planets."""
     print("  Waiting for the server...", end="", flush=True)
     for _ in range(120):
         try:
             if bo.login():
                 status, page = bo.page("/territories/addnew/")
                 form = page.form(field="planetId") if status == 200 else None
-                if form and str(planet_id) in form["options"]["planetId"]:
+                if form and {str(i) for i in planet_ids} <= set(form["options"]["planetId"]):
                     print(" ready.")
                     return
         except (InstallError, OSError):
@@ -410,7 +496,7 @@ def wait_for_planet(bo, planet_id):
         print(".", end="", flush=True)
         time.sleep(5)
     print()
-    fail("the server does not list the planet after 10 minutes. Check that it is running, then run the script again.")
+    fail("the server does not list the new planets after 10 minutes. Check that it is running, then run the script again.")
 
 
 def protect_territories(bo, markets, planet_id, name):
@@ -428,13 +514,13 @@ def protect_territories(bo, markets, planet_id, name):
     form = page.form(handler="Import")
     if form is None:
         fail("the territory import form was not found.")
-    status, _, body = bo.upload(form["action"], form["fields"], "Earth.json", json.dumps(content).encode())
+    status, _, body = bo.upload(form["action"], form["fields"], "territories.json", json.dumps(content).encode())
     if status != 200:
         fail(f"the territories were refused (status {status}). {Page(body.decode('utf-8', 'replace')).errors()[:300]}")
-    _, page = bo.page("/territories/?" + urllib.parse.urlencode({"search": "Market Buenos Aires", "pageSize": 20}))
-    if "Market Buenos Aires" not in page.html:
+    _, page = bo.page("/territories/?" + urllib.parse.urlencode({"search": markets[-1]["name"], "pageSize": 20}))
+    if markets[-1]["name"] not in page.html:
         fail("the territories do not show up in the backoffice.")
-    print(f"  {len(territories)} tiles now belong to Aphelia.")
+    print(f"  {name}: {len(territories)} tile" + ("s now belong" if len(territories) > 1 else " now belongs") + " to Aphelia.")
 
 
 def seed_markets(bo):
@@ -536,11 +622,16 @@ def main():
     parser.add_argument("--url", default="https://localhost:12000", help="backoffice address (default: %(default)s)")
     parser.add_argument("--user", help="backoffice user name (asked if missing)")
     parser.add_argument("--name", default="Earth", help="name of the planet (default: %(default)s)")
-    parser.add_argument("--id", type=int, help="construct id of the planet (default: first free one from %d)" % FIRST_ID)
+    parser.add_argument("--id", type=int, help="construct id of the planet, or of the Moon with --add-moon (default: first free one from %d)" % FIRST_ID)
     parser.add_argument("--position", metavar="POS", help='center of the planet, "X Y Z" in meters or "::pos{0,0,X,Y,Z}". '
                         "If missing, the script proposes a free one and lets you type another")
     parser.add_argument("--template", type=int, default=150026, help='construct id of "Market Alioth 16", copied for each market (default: %(default)s)')
-    parser.add_argument("--no-markets", action="store_true", help="planet only, without the markets and their territories")
+    parser.add_argument("--moon", dest="moon", action="store_true", default=None, help="install the Moon too, without asking")
+    parser.add_argument("--no-moon", dest="moon", action="store_false", help="do not install the Moon, without asking")
+    parser.add_argument("--moon-name", help='name of the Moon (default: "Moon", or "<planet> Moon" for another planet name)')
+    parser.add_argument("--add-moon", action="store_true", help="only add the Moon, around an Earth that is already installed")
+    parser.add_argument("--earth", type=int, metavar="ID", help="with --add-moon: construct id of this Earth (asked if missing)")
+    parser.add_argument("--no-markets", action="store_true", help="no markets, territories and bot orders")
     parser.add_argument("--insecure", action="store_true", help="accept a self-signed certificate on a public address")
     args = parser.parse_args()
 
@@ -553,37 +644,50 @@ def main():
             args.position = parse_position(args.position)
         except ValueError as error:
             fail(f"--position: {error}")
+    if args.moon_name and not re.fullmatch(r"[A-Za-z][A-Za-z0-9 _-]{0,40}", args.moon_name):
+        fail("--moon-name: letters, digits and spaces only.")
+    if args.add_moon and args.position:
+        fail("--position cannot be used here: the Moon is placed around the existing Earth.")
     if args.docker:
         args.url = DOCKER_URL
 
-    with gzip.open(os.path.join(HERE, "earth.json.gz"), "rt", encoding="utf-8") as file:
-        planet = json.load(file)
     with open(os.path.join(HERE, "markets.json"), encoding="utf-8") as file:
-        markets = [] if args.no_markets else json.load(file)["markets"]
+        content = json.load(file)
 
     state = {}
     if os.path.exists(STATE):
         with open(STATE, encoding="utf-8") as file:
             state = json.load(file)
-        if (state.get("url"), state.get("name")) != (args.url, args.name):
-            fail(f"{os.path.basename(STATE)} belongs to another installation ({state.get('name')} on {state.get('url')}). Delete it to start a new one.")
         if state.get("finished"):
-            fail(f"this installation is already finished. Delete {os.path.basename(STATE)} to start a new one.")
-        print(f"Continuing the installation of {state['name']} (id {state['id']}).")
+            state = {}                                  # an older installation: start a new one
+        elif (state.get("url"), state.get("add_moon"), state.get("name")) != (args.url, args.add_moon, args.name):
+            fail(f"{os.path.basename(STATE)} belongs to another installation that is not finished. Run that one again, or delete the file to start a new one.")
+        else:
+            print("Continuing the installation.")
 
     bo = connect(args, "restart" in state.get("done", []))
     if not state:
-        planet_id, center = choose_place(bo, args, planet)
-        print(f"\n{args.name} will get id {planet_id}, center " + " ".join(f"{v:.0f}" for v in center) + ".")
-        if markets:
-            print(f"{len(markets)} markets will be added. At the end, the bot orders of ALL the markets of the server are recreated.")
+        places = choose_place(bo, args)
+        print()
+        for place, name in ((places["earth"], places["earth_name"]), (places["moon"], (places["moon"] or {}).get("name"))):
+            if place:
+                print(f"{name} will get id {place['id']}, center " + " ".join(f"{v:.0f}" for v in place["center"]) + ".")
+        state = dict(places, url=args.url, name=args.name, add_moon=args.add_moon, done=[], markets={}, no_markets=args.no_markets)
+    earth_name, moon_name = state["earth_name"], (state["moon"] or {}).get("name")
+
+    # Markets of each new body: (construct id, name, markets)
+    groups = [] if state["no_markets"] else [group for group in (
+        (state["earth"]["id"], earth_name, content["markets"]) if state["earth"] else None,
+        (state["moon"]["id"], moon_name, content.get("moonMarkets")) if state["moon"] else None) if group and group[2]]
+    count = sum(len(group[2]) for group in groups)
+    if not os.path.exists(STATE) or not state["done"]:
+        if count:
+            print(f"{count} market{'s' if count > 1 else ''} will be added. At the end, the bot orders of ALL the markets of the server are recreated.")
         print("The server must be restarted once.")
         if not confirm("Have you made a backup, and can we start?"):
             print("Nothing was changed.")
-            return
-        state = {"url": args.url, "name": args.name, "id": planet_id, "center": center, "done": [], "markets": {}}
+            return 0
         save_state(state)
-    planet_id = state["id"]
 
     def step(key, label, action):
         if key in state["done"]:
@@ -593,25 +697,32 @@ def main():
         state["done"].append(key)
         save_state(state)
 
-    step("planet", "Planet (about 20 seconds)", lambda: install_planet(bo, planet, planet_id, state["center"], args.name))
-    step("map", "System map", lambda: add_to_map(bo, planet_id, args.name))
-    if markets:
-        step("markets", "Markets (about 2 minutes)", lambda: install_markets(bo, markets, planet_id, state, args))
-        step("orders", "Market orders", lambda: install_orders(args.docker, planet_id))
+    if state["earth"]:
+        step("planet", "Planet (about 20 seconds)", lambda: install_body(bo, "earth.json.gz", state["earth"], earth_name, 1 if state["moon"] else 0))
+    if state["moon"]:
+        step("moon", "Moon (about 20 seconds)", lambda: install_body(bo, "moon.json.gz", state["moon"], moon_name))
+    step("map", "System map", lambda: add_to_map(bo, state["earth_id"], earth_name, state["moon"] and state["moon"]["id"]))
+    if state["moon"] and not state["earth"]:
+        step("satellites", "Number of satellites", lambda: count_moon(bo, state["earth_id"]))
+    if groups:
+        step("markets", "Markets (about 10 seconds each)", lambda: [install_markets(bo, markets, body_id, state, args) for body_id, _, markets in groups])
+        step("orders", "Market orders", lambda: [install_orders(args.docker, body_id) for body_id, _, _ in groups])
     if args.docker and "restart" not in state["done"]:     # done by install.sh or install.bat, which then run this script again
         state["done"].append("restart")
-        if not markets:
+        if not groups:
             state["finished"] = True
         save_state(state)
         return RESTART_NEEDED
     step("restart", "Restart", lambda: ask("  Restart the whole server (scripts/down then scripts/up), then press Enter. "))
-    if markets:
-        wait_for_planet(bo, planet_id)
-        step("territories", "Territories", lambda: protect_territories(bo, markets, planet_id, args.name))
+    if groups:
+        wait_for_planets(bo, [body_id for body_id, _, _ in groups])
+        step("territories", "Territories", lambda: [protect_territories(bo, markets, body_id, name) for body_id, name, markets in groups])
         step("seed", "Bot orders", lambda: seed_markets(bo))
     state["finished"] = True
     save_state(state)
-    print(f"\nDone. {args.name} is construct {planet_id}." + (" Its markets are open." if markets else ""))
+    installed = [f"{name} is construct {place['id']}" for name, place in ((earth_name, state["earth"]), (moon_name, state["moon"])) if place]
+    print("\nDone. " + ", ".join(installed) + "." + (" The markets are open." if groups else ""))
+    return 0
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Earth for My Dual Universe
 
-Earth at 1:51 scale for [MyDU](https://www.dualuniverse.game/) servers: real terrain, coastlines and climates, on a planet the size of Alioth, with 15 markets in the capitals of the world.
+Earth at 1:51 scale for [MyDU](https://www.dualuniverse.game/) servers: real terrain, coastlines and climates, on a planet the size of Alioth, with 15 markets in the capitals of the world. The Moon comes with it, if you want it.
 
 One script installs everything. Players have nothing to download: the planet only uses soils, trees and rocks that are already in the game.
 
@@ -15,6 +15,7 @@ One script installs everything. Players have nothing to download: the planet onl
 - **Protected territories**: the 32 tiles under the markets belong to Aphelia, so nobody can claim them.
 - **Bot orders** on every market.
 - **An entry on the system map.**
+- **The Moon** (optional): 34 km radius, real craters and maria from NASA data, the same ore logic as Earth, and a market at Tranquility Base, where Apollo 11 landed. See [The Moon](#the-moon).
 
 ## Requirements
 
@@ -42,7 +43,7 @@ Nothing to install: the script runs in the `sandbox` container that comes with M
 
 The script asks for your backoffice user name and password. They are only sent to your backoffice and are never saved.
 
-It then finds a free id and a free position, asks for your confirmation, installs the planet and the markets, and restarts the server. After the restart, it asks for your password once more to finish. Allow about 10 minutes.
+It asks if you want the Moon too, finds free ids and a free position, asks for your confirmation, installs everything, and restarts the server. After the restart, it asks for your password once more to finish. Allow about 10 minutes.
 
 If something stops halfway, fix the problem and run the same command again: it continues where it left off.
 
@@ -57,6 +58,42 @@ python3 install.py --url https://my-server:12000
 ```
 
 It then asks you to copy `market_orders.csv` to the server and to restart it yourself.
+
+## The Moon
+
+| The Moon | Seen from Canberra |
+| --- | --- |
+| ![The Moon](images/moon.jpg) | ![The Moon seen from Canberra](images/moon-from-earth.jpg) |
+
+The installer asks if you want it. To add it later to an Earth that is already installed, use the separate script, with the same preparation as above (backup, players disconnected, server running):
+
+```sh
+# Linux
+sh add-moon.sh /path/to/mydu
+```
+
+```bat
+:: Windows
+add-moon.bat "C:\path\to\mydu"
+```
+
+It asks for the construct id of your Earth, shown in the Constructs page of the backoffice.
+
+### Market Tranquility Base
+
+The Moon has one market, and its place is a tribute to Apollo 11. On July 20, 1969, Neil Armstrong and Buzz Aldrin landed the Eagle in the Sea of Tranquility and became the first humans to walk on the Moon. They named their landing site Tranquility Base, and the market carries that name.
+
+The exact landing site (0.674° N, 23.473° E) is about 430 m from the market, on foot. Nothing marks it: it is up to you to build something there.
+
+### Why it is closer than the real one
+
+The size of the Moon is at 1:51, like Earth, but its distance is not. At 1:51 it would be 7,600 km away. We tried it: from the ground, the game did not show it at all, and it was hard to find on the system map.
+
+It is therefore **1,800 km** from the center of Earth, about 4 times closer than at scale. It looks about 4 times wider in the sky than the real one, close to the size of Alioth Moon 1 seen from Alioth, and the trip is shorter.
+
+The Moon does not move, so only one half of Earth can see it: the side of the Pacific. It is high in the sky in Canberra, and always below the horizon in Paris. Its near side faces Earth, like the real one.
+
+If something is already there, `add-moon` puts the Moon on another side of Earth, at the same distance.
 
 ## Choose the position
 
@@ -73,7 +110,7 @@ You can also give it on the command line:
 sh install.sh /path/to/mydu --position "::pos{0,0,-50000000,10000000,20000000}"
 ```
 
-This is the **center** of the planet, in space. The script refuses a position less than 1300 km from the center of another planet or moon. It does not check stations and ships: make sure the area is empty.
+This is the **center** of the planet, in space. The script refuses a position less than 1300 km from the center of another planet or moon. With the Moon, the place of the Moon must be free too. It does not check stations and ships: make sure the area is empty.
 
 ## Options
 
@@ -82,9 +119,12 @@ Add them at the end of the command.
 | Option | Use |
 | --- | --- |
 | `--position POS` | Center of the planet |
-| `--id ID` | Construct id of the planet, the first free one from 131 by default |
+| `--id ID` | Construct id of the planet (of the Moon with `add-moon`), the first free one from 131 by default |
 | `--name NAME` | Name of the planet, `Earth` by default |
-| `--no-markets` | Planet only, without markets, territories and bot orders |
+| `--moon`, `--no-moon` | Install the Moon or not, without asking |
+| `--moon-name NAME` | Name of the Moon, `Moon` by default |
+| `--earth ID` | `add-moon` only: construct id of your Earth, without asking |
+| `--no-markets` | No markets, territories and bot orders |
 | `--template ID` | Id of the market to copy, if "Market Alioth 16" is not construct 150026 on your server |
 | `--user NAME` | Backoffice user name |
 | `--url URL` | `install.py` only: backoffice address, `https://localhost:12000` by default |
@@ -126,20 +166,25 @@ A few rare mega veins hold several million liters. Small rocks can be picked up 
 | "Address already in use" when the script starts | The `sandbox` container is already running. Run `docker compose stop sandbox` in the MyDU folder, then start again |
 | The planet does not show up in game | Restart the whole server, not a single service |
 | The markets are empty | Check that `data/market_orders/<planet id>.csv` exists, then use Seed on the Markets page of the backoffice |
+| The Moon is not in the sky | It is only visible from the side of the Pacific. Try from Canberra, looking northeast |
 | A player ends up in space | They were connected during the import. Teleport them from the backoffice |
 
 ## Uninstall
 
 This is permanent, and removes everything that was dug on the planet. Move players and constructs away first, and make a backup.
 
-1. In the backoffice, open Territories, search for `Market` and delete the 32 tiles that belong to Earth. Tiles of the other planets are in the same list: check the planet each time.
-2. In Constructs, delete the 15 Earth markets, then the planet (Hard Delete). Check the name and the parent id before each deletion.
+1. In the backoffice, open Territories, search for `Market` and delete the 32 tiles that belong to Earth, and the one that belongs to the Moon. Tiles of the other planets are in the same list: check the planet each time.
+2. In Constructs, delete the 15 Earth markets and the Moon market, then the Moon and the planet (Hard Delete). Check the name and the parent id before each deletion.
 3. In Item Hierarchy, delete the `Earth` item.
-4. Delete `data/market_orders/<planet id>.csv`.
+4. Delete `data/market_orders/<planet id>.csv`, for Earth and for the Moon.
 5. Restart the whole server.
+
+To remove only the Moon: delete its tile, its market, then the Moon itself and its csv file. In Item Hierarchy, open the `Earth` item and take the id of the Moon out of `moonsConstructId`. Then restart the whole server.
 
 ## License and credits
 
 Released under the [MIT license](LICENSE).
+
+The relief and the colors of the Moon come from the [CGI Moon Kit](https://svs.gsfc.nasa.gov/4720) of NASA's Scientific Visualization Studio, made from the LOLA and LROC instruments of the Lunar Reconnaissance Orbiter.
 
 Dual Universe and MyDU are the property of Novaquark. This is a community project, not affiliated with Novaquark.

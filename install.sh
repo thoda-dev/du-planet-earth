@@ -52,7 +52,7 @@ compose up -d nodemanager nginx prometheus logrotate || exit 1
 
 if grep -q '"finished"' "$here/install_state.json"; then
     echo
-    echo "Done. The planet is installed."
+    echo "Done. Everything is installed."
     exit 0
 fi
 echo

@@ -56,7 +56,7 @@ if errorlevel 1 exit /b 1
 findstr /c:"finished" "%here%\install_state.json" >nul
 if not errorlevel 1 (
     echo.
-    echo Done. The planet is installed.
+    echo Done. Everything is installed.
     exit /b 0
 )
 echo.

@@ -1,5 +1,5 @@
 {
-  "comment": "Positions are relative to the planet. Markets are clones of the server's own 'Market Alioth 16'.",
+  "comment": "Positions are relative to the planet or the moon. Markets are clones of the server's own 'Market Alioth 16'.",
   "markets": [
     {
       "name": "Market Paris",
@@ -493,6 +493,32 @@
             "x": 184766.985,
             "y": 42802.982,
             "z": 58907.282
+          }
+        }
+      ]
+    }
+  ],
+  "moonMarkets": [
+    {
+      "name": "Market Tranquility Base",
+      "position": {
+        "x": 96583.920405148,
+        "y": 79159.77806166027,
+        "z": 65851.28850632155
+      },
+      "rotation": {
+        "x": 0.38122125326757966,
+        "y": 0.5884267587258372,
+        "z": 0.5984258778012665,
+        "w": 0.38769933511715615
+      },
+      "tiles": [
+        {
+          "tileIndex": 6122,
+          "position": {
+            "x": 96708.96,
+            "y": 79496.273,
+            "z": 66111.565
           }
         }
       ]
